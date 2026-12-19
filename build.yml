@@ -1,0 +1,75 @@
+name: Build ChessAI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x64
+            out: chess-ai
+            flags: -mpopcnt
+          - os: macos-latest
+            name: macos-arm64
+            out: chess-ai
+            flags: ""
+          - os: windows-latest
+            name: windows-x64
+            out: chess-ai.exe
+            flags: -mpopcnt -static
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.os == 'windows-latest' && 'msys2 {0}' || 'bash' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MinGW (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+
+      - name: Build
+        run: g++ -O3 -DNDEBUG -std=c++17 -pthread ${{ matrix.flags }} chess_ai.cpp -o ${{ matrix.out }}
+
+      - name: Perft self-test
+        run: |
+          printf 'position startpos\nperft 5\nquit\n' | ./${{ matrix.out }} | tee perft.txt
+          grep -q 'perft 5 = 4865609' perft.txt
+
+      - name: Search smoke test
+        run: |
+          (printf 'position fen 6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1\ngo depth 6\n'; sleep 2; printf 'quit\n') | ./${{ matrix.out }} | tee go.txt
+          grep -q 'bestmove a1a8' go.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chess-ai-${{ matrix.name }}
+          path: ${{ matrix.out }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - run: |
+          cd dist
+          for d in */; do n="${d%/}"; (cd "$n" && zip -r "../$n.zip" .); done
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
